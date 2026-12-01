@@ -221,12 +221,14 @@ class MainActivity : Activity() {
             $combined
         """.trimIndent()
 
+        // تم تصحيح قوس الإغلاق المفقود هنا
         status.text =
             "تمت قراءة $accepted ملف/ملفات، بإجمالي $totalChars حرف." +
             if (skipped.isNotEmpty()) {
                 "\nتم تجاوز:\n${skipped.joinToString("\n")}"
             } else {
                 ""
+            }
 
         preview.text = preparedText.take(8000) +
             if (preparedText.length > 8000) {
