@@ -8,99 +8,96 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 
 class MainActivity : Activity() {
-    private val pickFilesRequest = 4102
-    private val maxFileBytes = 1L * 1024 * 1024
-    private val maxTotalChars = 100_000
+
+    companion object {
+        private const val PICK_FILES_REQUEST = 4102
+        private const val MAX_FILE_BYTES = 2L * 1024 * 1024
+        private const val MAX_TOTAL_CHARS = 200_000
+    }
+
     private var preparedText = ""
 
     private lateinit var status: TextView
     private lateinit var preview: TextView
     private lateinit var copyButton: Button
     private lateinit var shareButton: Button
-    private lateinit var openButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val layout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 28, 24, 24)
         }
 
-        val title = TextView(this).apply {
+        root.addView(TextView(this).apply {
             text = "DuckAI File Helper"
             textSize = 24f
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        layout.addView(title)
+        })
 
-        val description = TextView(this).apply {
-            text = "اختر ملفات نصية أو برمجية، ثم انسخ محتواها والصقه في محادثة Duck.ai. التطبيق لا يرفع الملفات إلى Duck.ai تلقائياً."
+        root.addView(TextView(this).apply {
+            text = "اختر ملفات نصية أو برمجية بأي امتداد. سيحاول التطبيق قراءة محتواها النصي وتجهيزه للنسخ أو المشاركة إلى Duck.ai."
             textSize = 15f
-            setPadding(0, 12, 0, 18)
-        }
-        layout.addView(description)
+            setPadding(0, 12, 0, 16)
+        })
 
-        val chooseButton = Button(this).apply {
+        root.addView(Button(this).apply {
             text = "اختيار الملفات"
             setOnClickListener { chooseFiles() }
-        }
-        layout.addView(chooseButton, matchWidth())
+        }, matchWidth())
 
         status = TextView(this).apply {
             text = "لم يتم اختيار ملفات بعد."
             textSize = 14f
             setPadding(0, 12, 0, 12)
         }
-        layout.addView(status)
+        root.addView(status)
 
         preview = TextView(this).apply {
-            text = "ستظهر معاينة الملفات هنا."
+            text = "ستظهر معاينة المحتوى هنا."
             textSize = 13f
             setTextIsSelectable(true)
             setPadding(12, 12, 12, 12)
         }
 
-        val scroll = ScrollView(this).apply {
+        root.addView(ScrollView(this).apply {
             addView(preview)
-        }
-        layout.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        )
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
 
         copyButton = Button(this).apply {
             text = "نسخ المحتوى"
             isEnabled = false
             setOnClickListener { copyPreparedText() }
         }
-        layout.addView(copyButton, matchWidth())
+        root.addView(copyButton, matchWidth())
 
         shareButton = Button(this).apply {
             text = "مشاركة النص"
             isEnabled = false
             setOnClickListener { sharePreparedText() }
         }
-        layout.addView(shareButton, matchWidth())
+        root.addView(shareButton, matchWidth())
 
-        openButton = Button(this).apply {
+        root.addView(Button(this).apply {
             text = "فتح Duck.ai"
             setOnClickListener { openDuckAi() }
-        }
-        layout.addView(openButton, matchWidth())
+        }, matchWidth())
 
-        setContentView(layout)
+        setContentView(root)
     }
 
     private fun matchWidth() = LinearLayout.LayoutParams(
@@ -113,11 +110,12 @@ class MainActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivityForResult(intent, pickFilesRequest)
+        startActivityForResult(intent, PICK_FILES_REQUEST)
     }
 
-    @Deprecated("Deprecated by Android, retained for broad device compatibility")
+    @Deprecated("Deprecated Android callback retained for compatibility")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
@@ -125,10 +123,12 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode != pickFilesRequest ||
+        if (requestCode != PICK_FILES_REQUEST ||
             resultCode != RESULT_OK ||
             data == null
-        ) return
+        ) {
+            return
+        }
 
         val uris = mutableListOf<Uri>()
 
@@ -143,11 +143,7 @@ class MainActivity : Activity() {
         }
 
         if (uris.isEmpty()) {
-            Toast.makeText(
-                this,
-                "لم يتم اختيار ملفات.",
-                Toast.LENGTH_SHORT
-            ).show()
+            toast("لم يتم اختيار ملفات.")
             return
         }
 
@@ -155,67 +151,62 @@ class MainActivity : Activity() {
     }
 
     private fun processFiles(uris: List<Uri>) {
-        val output = StringBuilder()
-        var totalChars = 0
-        var accepted = 0
+        val combined = StringBuilder()
         val skipped = mutableListOf<String>()
+        var accepted = 0
+        var totalChars = 0
 
         for (uri in uris) {
             val name = getDisplayName(uri)
 
             try {
-                val size = contentResolver
-                    .openFileDescriptor(uri, "r")
-                    ?.use { it.statSize } ?: -1L
+                val bytes = readLimited(uri, MAX_FILE_BYTES)
+                val content = decodeUtf8(bytes)
 
-                if (size > maxFileBytes) {
-                    skipped.add("$name (أكبر من 1 MB)")
+                if (content.indexOf('\u0000') >= 0) {
+                    skipped.add("$name: يبدو أنه ملف ثنائي وليس نصياً")
                     continue
                 }
 
-                val inputStream = contentResolver.openInputStream(uri)
-
-                if (inputStream == null) {
-                    skipped.add("$name (تعذرت القراءة)")
+                if (content.length + totalChars > MAX_TOTAL_CHARS) {
+                    skipped.add("$name: تجاوز الحد الإجمالي للنص")
                     continue
                 }
 
-                val content = inputStream.bufferedReader(
-                    Charsets.UTF_8
-                ).use {
-                    it.readText()
+                val extension = name.substringAfterLast('.', "")
+                    .lowercase()
+
+                val fence = if (
+                    extension.matches(Regex("[a-z0-9_+-]{1,12}"))
+                ) {
+                    extension
+                } else {
+                    "text"
                 }
 
-                if (content.contains('\u0000')) {
-                    skipped.add("$name (يبدو أنه ملف ثنائي)")
-                    continue
-                }
-
-                if (totalChars + content.length > maxTotalChars) {
-                    skipped.add("$name (تجاوز حد 100,000 حرف)")
-                    continue
-                }
-
-                output.append("\n\n### File: ")
+                combined.append("\n\n### اسم الملف: ")
                     .append(name)
+                    .append("\n```")
+                    .append(fence)
                     .append('\n')
-
-                output.append("```text\n")
-                output.append(content)
-                output.append("\n```\n")
+                    .append(content)
+                    .append("\n```\n")
 
                 totalChars += content.length
                 accepted++
 
+            } catch (e: TooLargeException) {
+                skipped.add("$name: أكبر من 2 MB")
             } catch (e: Exception) {
-                skipped.add("$name (خطأ في القراءة)")
+                skipped.add("$name: تعذرت قراءته كنص UTF-8")
             }
         }
 
         if (accepted == 0) {
             preparedText = ""
             status.text =
-                "لم يتم قبول أي ملف. الملفات المتجاوزة: ${skipped.joinToString()}"
+                "لم تتم قراءة أي ملف نصي.\n" +
+                skipped.joinToString("\n")
 
             preview.text = "لا يوجد محتوى جاهز."
             copyButton.isEnabled = false
@@ -223,27 +214,60 @@ class MainActivity : Activity() {
             return
         }
 
-        preparedText =
-            "يرجى تحليل الملفات التالية. حافظ على أسماء الملفات، واشرح أي تغييرات تقترحها:\n" +
-            output.toString()
+        preparedText = """
+            الرجاء قراءة الملفات التالية والتعامل معها كمشروع واحد عند الحاجة.
+            حافظ على أسماء الملفات، ولا تفترض محتوى غير موجود. عند اقتراح تعديل، اذكر اسم الملف والتغييرات المطلوبة.
+
+            $combined
+        """.trimIndent()
 
         status.text =
-            "تمت قراءة $accepted ملف/ملفات. الحجم النصي: $totalChars حرف." +
+            "تمت قراءة $accepted ملف/ملفات، بإجمالي $totalChars حرف." +
             if (skipped.isNotEmpty()) {
-                "\nتم تجاوز: ${skipped.joinToString()}"
+                "\nتم تجاوز:\n${skipped.joinToString("\n")}"
             } else {
                 ""
-            }
 
-        preview.text = preparedText.take(6000) +
-            if (preparedText.length > 6000) {
-                "\n\n… (المعاينة مختصرة؛ سيتم نسخ النص كاملاً)"
+        preview.text = preparedText.take(8000) +
+            if (preparedText.length > 8000) {
+                "\n\n… المعاينة مختصرة؛ النسخ يشمل النص كاملاً."
             } else {
                 ""
             }
 
         copyButton.isEnabled = true
         shareButton.isEnabled = true
+    }
+
+    private fun readLimited(uri: Uri, limit: Long): ByteArray {
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Cannot open file")
+
+        input.use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0L
+
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+
+                total += count
+                if (total > limit) throw TooLargeException()
+
+                output.write(buffer, 0, count)
+            }
+
+            return output.toByteArray()
+        }
+    }
+
+    private fun decodeUtf8(bytes: ByteArray): String {
+        val decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+
+        return decoder.decode(ByteBuffer.wrap(bytes)).toString()
     }
 
     private fun getDisplayName(uri: Uri): String {
@@ -275,34 +299,39 @@ class MainActivity : Activity() {
             getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
 
         clipboard.setPrimaryClip(
-            ClipData.newPlainText("Duck.ai files", preparedText)
+            ClipData.newPlainText(
+                "Duck.ai project files",
+                preparedText
+            )
         )
 
-        Toast.makeText(
-            this,
-            "تم نسخ المحتوى. افتح Duck.ai والصقه في المحادثة.",
-            Toast.LENGTH_LONG
-        ).show()
+        toast(
+            "تم نسخ المحتوى. افتح Duck.ai واضغط مطولاً داخل مربع الكتابة للصق."
+        )
     }
 
     private fun sharePreparedText() {
-        val intent = Intent(Intent.ACTION_SEND).apply {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, preparedText)
         }
 
         startActivity(
-            Intent.createChooser(intent, "مشاركة محتوى الملفات")
+            Intent.createChooser(
+                sendIntent,
+                "مشاركة محتوى الملفات"
+            )
         )
     }
 
     private fun openDuckAi() {
-        val launch = packageManager.getLaunchIntentForPackage(
-            "com.duckduckgo.mobile.android"
-        )
+        val launchIntent =
+            packageManager.getLaunchIntentForPackage(
+                "com.duckduckgo.mobile.android"
+            )
 
-        if (launch != null) {
-            startActivity(launch)
+        if (launchIntent != null) {
+            startActivity(launchIntent)
         } else {
             startActivity(
                 Intent(
@@ -312,5 +341,14 @@ class MainActivity : Activity() {
             )
         }
     }
-}
 
+    private fun toast(message: String) {
+        Toast.makeText(
+            this,
+            message,
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private class TooLargeException : Exception()
+}
